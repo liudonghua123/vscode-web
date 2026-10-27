@@ -16,7 +16,7 @@
 		<!-- Workbench Icon/Manifest/CSS -->
 		<link rel="icon" href="/favicon.ico" type="image/x-icon" />
 		<link rel="manifest" href="/manifest.json">
-		<link data-name="vs/workbench/workbench.web.main" rel="stylesheet" href="./static/out/vs/workbench/workbench.web.main.css">
+		<link data-name="vs/workbench/workbench.web.main" rel="stylesheet" href="./static/out/vs/workbench/workbench.web.main.internal.css">
 
 	</head>
 
@@ -24,24 +24,59 @@
 	</body>
 
 	<!-- Startup (do not modify order of script tags!) -->
-	<script src="./static/out/vs/loader.js"></script>
-	<script src="./static/out/vs/webPackagePaths.js"></script>
 	<script>
-		Object.keys(self.webPackagePaths).map(function (key, index) {
-			self.webPackagePaths[key] = `${window.location.origin}/static/node_modules/${key}/${self.webPackagePaths[key]}`;
-		});
-		require.config({
-			baseUrl: `${window.location.origin}/static/out`,
-			recordStats: true,
-			trustedTypesPolicy: window.trustedTypes?.createPolicy('amdLoader', {
-				createScriptURL(value) {
-					return value;
-				}
-			}),
-			paths: self.webPackagePaths
-		});
+		// Root for all bundled resources (used by network.ts to resolve file URLs)
+		globalThis._VSCODE_FILE_ROOT = `${window.location.origin}/static/out/`; // must be a URL (with scheme) for FileAccess
+		performance.mark('code/willLoadWorkbenchMain');
 	</script>
-	<script src="./static/out/nls.messages.js"></script>
-	<script src="./static/out/vs/workbench/workbench.web.main.js"></script>
-	<script src="./static/out/vs/code/browser/workbench/workbench.js"></script>
+	<!-- always ensure built in english NLS messages -->
+	<script type="module" src="./static/out/nls.messages.js"></script>
+	<!-- web workbench (esbuild bundle); since 1.130+ the browser shell is not
+	     bundled for the 'web' target, so a small bootstrap inlines here.
+	     It mirrors src/vs/code/browser/workbench/workbench.ts from the repo. -->
+	<script type="module">
+		const { create } = await import("./static/out/vs/workbench/workbench.web.main.internal.js");
+		const { URI } = await import("./static/out/vs/workbench/workbench.web.main.internal.js");
+
+		let config = {};
+		if (window.product) {
+			config = window.product;
+		} else {
+			const result = await fetch("./static/product.json");
+			config = await result.json();
+		}
+
+		// the demo product.json wraps settings in productConfiguration (legacy shape)
+		if (config.productConfiguration) {
+			config = { ...config.productConfiguration, folderUri: config.folderUri, additionalBuiltinExtensions: config.additionalBuiltinExtensions };
+		}
+
+		if (Array.isArray(config.additionalBuiltinExtensions)) {
+			config = {
+				...config,
+				additionalBuiltinExtensions: config.additionalBuiltinExtensions.map((ext) => URI.revive(ext)),
+			};
+		}
+
+		let workspace;
+		if (config.folderUri) {
+			workspace = { folderUri: URI.revive(config.folderUri) };
+		} else if (config.workspaceUri) {
+			workspace = { workspaceUri: URI.revive(config.workspaceUri) };
+		}
+
+		if (workspace) {
+			config = {
+				...config,
+				workspaceProvider: {
+					workspace,
+					open: async () => true,
+					trusted: true,
+				},
+			};
+		}
+
+		const domElement = (config.domElementId && document.getElementById(config.domElementId)) || document.body;
+		create(domElement, config);
+	</script>
 </html>

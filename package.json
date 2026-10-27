@@ -1,6 +1,6 @@
 {
   "name": "@liudonghua123/vscode-web",
-  "version": "1.110",
+  "version": "1.143.1",
   "description": "Visual Studio Code for browser",
   "files": [
     "dist"
