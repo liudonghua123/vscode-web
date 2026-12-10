@@ -35,13 +35,9 @@ ok("required tools installed");
 const node_version_out = child_process.execSync(`node -v`);
 const node_version = node_version_out.toString().trim();
 
-// Read the node version required by the upstream vscode .nvmrc (if the repo is present)
-function getRequiredNodeVersion() {
-  const nvmrcPath = "vscode/.nvmrc";
-  if (fs.existsSync(nvmrcPath)) {
-    return fs.readFileSync(nvmrcPath, "utf8").trim();
-  }
-  return null;
+if (node_version < "v20.0") {
+  error(`Want node > 20. Got "${node_version}"`);
+  process.exit(1);
 }
 
 function compareVersions(a, b) {
@@ -53,8 +49,17 @@ function compareVersions(a, b) {
   return 0;
 }
 
-const requiredNode = getRequiredNodeVersion();
-if (requiredNode) {
+// Verify the running node version matches what upstream vscode requires
+// (from its .nvmrc). Must run AFTER cloning vscode since the file lives there.
+// A mismatched major version breaks native module compilation
+// (e.g. tree-sitter fails with node 26 headers).
+function checkUpstreamNodeVersion() {
+  const nvmrcPath = "vscode/.nvmrc";
+  if (!fs.existsSync(nvmrcPath)) {
+    note("vscode/.nvmrc not found, skipping node version check");
+    return;
+  }
+  const requiredNode = fs.readFileSync(nvmrcPath, "utf8").trim();
   const majorRequired = parseInt(requiredNode.split(".")[0], 10);
   const majorCurrent = parseInt(node_version.replace(/^v/, "").split(".")[0], 10);
   if (majorCurrent !== majorRequired || compareVersions(node_version, requiredNode) < 0) {
@@ -63,9 +68,6 @@ if (requiredNode) {
     process.exit(1);
   }
   ok(`node version ok (${node_version}, required v${requiredNode})`);
-} else if (node_version < "v20.0") {
-  error(`Want node > 20. Got "${node_version}"`);
-  process.exit(1);
 }
 
 if (!fs.existsSync("vscode")) {
@@ -79,6 +81,9 @@ if (!fs.existsSync("vscode")) {
   ok("vscode already installed");
   note("delete vscode folder to clone again");
 }
+
+// Now that vscode (and its .nvmrc) is present, verify the node version
+checkUpstreamNodeVersion();
 
 note("changing directory to vscode");
 process.chdir("vscode");

@@ -33,6 +33,21 @@ jobs:
           git tag ${{ github.event.inputs.vscode_version }} || true
           git push
           git push --tag
+      - name: Determine required Node.js version from upstream .nvmrc
+        run: |
+          # the upstream vscode version pins its own node version in .nvmrc,
+          # building with a different major version breaks native modules
+          # (e.g. tree-sitter fails to compile with node 26 headers)
+          node_version=$(curl -sf "https://raw.githubusercontent.com/microsoft/vscode/${{ github.event.inputs.vscode_version }}/.nvmrc" || true)
+          if [ -z "$node_version" ]; then
+            echo "upstream .nvmrc not found, falling back to node 24"
+            node_version=24
+          fi
+          echo "UPSTREAM_NODE_VERSION=$node_version" >> "$GITHUB_ENV"
+          echo "upstream vscode ${{ github.event.inputs.vscode_version }} requires node $node_version"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.UPSTREAM_NODE_VERSION }}
       - name: Setup Build Environment
         run: |
             sudo apt-get update
