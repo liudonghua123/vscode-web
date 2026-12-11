@@ -48,12 +48,19 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.UPSTREAM_NODE_VERSION }}
+      - name: Enable corepack (pnpm for upstream >= 1.150)
+        run: |
+          # vscode >= 1.150 uses pnpm; corepack ships with node and honors
+          # the packageManager field in the cloned vscode/package.json.
+          # COREPACK_ENABLE_DOWNLOAD_PROMPT avoids the interactive prompt in CI.
+          echo "COREPACK_ENABLE_DOWNLOAD_PROMPT=0" >> "$GITHUB_ENV"
+          corepack enable || true
       - name: Setup Build Environment
         run: |
             sudo apt-get update
             sudo apt-get install -y build-essential g++ libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev python-is-python3
       - name: install
-        run: npm install
+        run: npm install --userconfig /dev/null
       - name: build
         run: npm run build
       - name: publish

@@ -1,6 +1,7 @@
 const process = require("process");
 const child_process = require("child_process");
 const fs = require("fs");
+const path = require("path");
 const fse = require("fs-extra");
 const { version } = require("./package.json");
 
@@ -85,8 +86,98 @@ if (!fs.existsSync("vscode")) {
 // Now that vscode (and its .nvmrc) is present, verify the node version
 checkUpstreamNodeVersion();
 
+// Detect the package manager required by the upstream vscode version.
+// Since 1.150 upstream switched from npm to pnpm (packageManager field
+// in package.json); its preinstall refuses to run under npm and the
+// dependency tree has peer conflicts that only pnpm tolerates.
+function getPackageManager() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync("vscode/package.json", "utf8"));
+    const pm = pkg.packageManager || "";
+    if (pm.startsWith("pnpm@")) {
+      return { name: "pnpm", version: pm.split("@")[1].split("+")[0] };
+    }
+  } catch (e) {
+    // fall through
+  }
+  return { name: "npm" };
+}
+
+const packageManager = getPackageManager();
+ok(`upstream package manager: ${packageManager.name}${packageManager.version ? "@" + packageManager.version : ""}`);
+
 note("changing directory to vscode");
 process.chdir("vscode");
+
+// Resolve a working pnpm invocation for the pinned version.
+// Order: pnpm on PATH with matching version -> corepack-pinned pnpm
+// run via its JS entry with node directly (robust: `corepack pnpm`
+// shells out through a .CMD shim that breaks in some environments).
+let pnpmExec = null;
+function getPnpmExec() {
+  if (pnpmExec) return pnpmExec;
+  const wanted = packageManager.version;
+  try {
+    const v = child_process
+      .execSync("pnpm --version", { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+    if (!wanted || v === wanted) {
+      pnpmExec = ["pnpm"];
+      return pnpmExec;
+    }
+    note(`pnpm on PATH is v${v}, need v${wanted} - falling back to corepack`);
+  } catch (e) {
+    note("pnpm not on PATH - using corepack");
+  }
+  // Ask corepack to materialize the pinned pnpm first
+  exec(`corepack pnpm@${wanted || "latest"} --version`, {
+    stdio: "ignore",
+    env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
+  });
+  const candidates =
+    process.platform === "win32"
+      ? [
+          path.join(
+            process.env.LOCALAPPDATA || "",
+            "pnpm", ".tools", "pnpm", wanted || "",
+            "node_modules", "pnpm", "bin", "pnpm.mjs"
+          ),
+        ]
+      : [
+          path.join(
+            process.env.HOME || "", ".cache", "node", "corepack", "v1",
+            "pnpm", wanted || "", "node_modules", "pnpm", "bin", "pnpm.mjs"
+          ),
+        ];
+  for (const c of candidates) {
+    if (wanted && fs.existsSync(c)) {
+      pnpmExec = [`"${process.execPath}"`, `"${c}"`];
+      return pnpmExec;
+    }
+  }
+  pnpmExec = ["corepack", `pnpm@${wanted || "latest"}`];
+  return pnpmExec;
+}
+
+function pmExec(action, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+    ...extraEnv,
+  };
+  if (packageManager.name === "pnpm") {
+    const [cmd, ...prefix] = getPnpmExec();
+    return child_process.execSync(`${cmd} ${prefix.join(" ")} ${action}`, {
+      stdio: "inherit",
+      env,
+    });
+  }
+  return child_process.execSync(`npm ${action}`, {
+    stdio: "inherit",
+    env,
+  });
+}
 
 if (!fs.existsSync("node_modules")) {
   // Windows: @vscode/deviceid requires Spectre-mitigated MSVC libs which most
@@ -119,16 +210,22 @@ if (!fs.existsSync("node_modules")) {
     }
   }
 
-  exec("npm install", {
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      ELECTRON_SKIP_BINARY_DOWNLOAD: 1,
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1,
-    },
-  });
+  const installEnv = {
+    ELECTRON_SKIP_BINARY_DOWNLOAD: 1,
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1,
+  };
+  // Our own ~/.npmrc may carry an allow-scripts entry which breaks the
+  // nested package-manager runs (EALLOWSCRIPTS) - bypass user config.
+  if (packageManager.name === "npm") {
+    pmExec("install --userconfig /dev/null", {
+      npm_config_userconfig: "/dev/null",
+    });
+  } else {
+    // pnpm tolerates the upstream peer ranges; corepack pins the version
+    pmExec("install --frozen-lockfile", installEnv);
+  }
 } else {
-  ok("node_modules exists. Skipping npm install");
+  ok("node_modules exists. Skipping install");
 }
 
 // Use simple workbench
@@ -140,7 +237,7 @@ fs.copyFileSync(
 
 // Compile
 note("starting compile");
-exec("npm run gulp vscode-web-min", { stdio: "inherit" });
+pmExec("run gulp vscode-web-min");
 ok("compile completed");
 
 // Windows: preinstall downloads electron.d.ts from github.com which may be
