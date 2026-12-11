@@ -11,6 +11,10 @@ on:
         required: true
         default: '1.95.3'
 
+permissions:
+  id-token: write  # Required for OIDC
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,18 +25,10 @@ jobs:
           node-version: lts/*
       - name: Update vscode version for building
         run: |
-          git config --global pull.rebase false
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
           # update version in package.json using sed
           sed -i "s/\"version\": \"[0-9]\+\.[0-9]\+\.[0-9]\"/\"version\": \"${{ github.event.inputs.vscode_version }}\"/g" package.json
           # update package-lock.json
-          npm install
-          git add package.json package-lock.json
-          git commit -m "update vscode version to ${{ github.event.inputs.vscode_version }}" || true
-          git tag ${{ github.event.inputs.vscode_version }} || true
-          git push
-          git push --tag
+          npm ci
       - name: Determine required Node.js version from upstream .nvmrc
         run: |
           # the upstream vscode version pins its own node version in .nvmrc,
@@ -48,6 +44,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.UPSTREAM_NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false  # never use caching in release builds
       - name: Enable corepack (pnpm for upstream >= 1.150)
         run: |
           # vscode >= 1.150 uses pnpm; corepack ships with node and honors
@@ -62,8 +60,18 @@ jobs:
       - name: install
         run: npm install --userconfig /dev/null
       - name: build
-        run: npm run build
+        run: npm run build --if-present
       - name: publish
         run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{secrets.NPM_TOKEN}}
+      - name: Update tag version of repo
+        run: |
+          git config --global pull.rebase false
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          git commit -m "update vscode version to ${{ github.event.inputs.vscode_version }}" || true
+          git tag ${{ github.event.inputs.vscode_version }} || true
+          git push
+          git push --tag
